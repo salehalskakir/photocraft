@@ -103,3 +103,12 @@ PhotoCraft renders with wgpu. It uses **WebGPU** when the browser has it and fal
 For example: `<iframe src="https://example.com/photocraft/?webgl" ...>`.
 
 A browser with neither WebGPU nor WebGL2 gets a message in place of the app.
+
+## Opening a document from a host app
+
+A web app that stores documents can hand one to the editor:
+`index.html?open=<url>&save=<url>&name=<file.pcraft>`. The editor downloads `open`, and File › Save
+POSTs the document (`multipart/form-data`, field `file`) to `save` instead of downloading it. Both
+URLs must be on the editor's own origin, so host the editor on the app's domain (for example
+`/editor/`). See `apps/photocraft-web/src/remote.rs`, and `.github/workflows/server-release.yml`
+for a release of just the CLI and this site.

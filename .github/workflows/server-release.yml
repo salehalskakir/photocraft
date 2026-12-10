@@ -1,0 +1,113 @@
+# Server release: the two PhotoCraft pieces a web app hosts, without the desktop packages.
+#
+#   photocraft-cli-<version>-linux-x86_64.tar.gz   headless engine (convert, info, run, mcp …)
+#   photocraft-web-<version>.zip                   the browser editor, static files
+#
+# Run it from the Actions tab (workflow_dispatch) or push a tag `server-v*`. The release it
+# creates is a pre-release named after the tag, so it never replaces a desktop release.
+#
+# The CLI is built on Ubuntu 22.04 so it runs on servers with glibc 2.35 or newer. It embeds no
+# craft-fonts: a server installs the brand fonts it renders with (see the CLI's HOME font
+# folders), which keeps the binary small and the output independent of bundled fonts.
+name: Server release
+
+on:
+  push:
+    tags: ["server-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update, e.g. server-v0.3.0-1"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  cli:
+    name: photocraft-cli (Linux x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: server-cli
+      - name: Build
+        run: cargo build --release --locked -p photocraft-cli
+      - name: Check and package
+        run: |
+          bin=target/release/photocraft-cli
+          "$bin" --version
+          # A headless engine must not need a display stack on the server.
+          if ldd "$bin" | grep -Ei 'libX|wayland|libGL'; then echo "photocraft-cli links display libraries"; exit 1; fi
+          version="$("$bin" --version | awk '{print $2}')"
+          name="photocraft-cli-${version}-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp "$bin" LICENSE* "dist/$name/" 2>/dev/null || cp "$bin" "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-cli
+          path: dist/photocraft-cli-*.tar.gz*
+          if-no-files-found: error
+
+  web:
+    name: photocraft-web (wasm)
+    runs-on: ubuntu-latest
+    env:
+      TRUNK_VERSION: 0.21.14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: server-web
+      - name: Install trunk
+        run: |
+          curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v${TRUNK_VERSION}/trunk-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C "$HOME/.cargo/bin" trunk
+          trunk --version
+      - name: Build and zip
+        # package.sh's 24 MiB gate is Cloudflare's per-file cap; this build is hosted by the app's
+        # own web server (no such cap), and the base build is already near it.
+        env:
+          PHOTOCRAFT_WASM_MAX_BYTES: "33554432"
+        run: packaging/web/package.sh
+      - name: Checksums
+        run: cd dist/release && for f in *.zip; do sha256sum "$f" > "$f.sha256"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-web
+          path: dist/release/*
+          if-no-files-found: error
+
+  release:
+    name: Publish
+    needs: [cli, web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Create or update the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd assets
+          ls -la
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber -- *
+          else
+            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+              --title "Server $TAG" --notes "photocraft-cli (Linux x86_64) and the browser editor for hosting by a web app." -- *
+          fi

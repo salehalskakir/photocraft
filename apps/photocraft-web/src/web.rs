@@ -9,6 +9,8 @@ use photocraft_ui_egui::theme::ThemeKind;
 use photocraft_ui_egui::{PhotocraftApp, Services};
 use wasm_bindgen::JsCast as _;
 
+use crate::remote::{self, RemoteLink, SaveUrl};
+
 type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// Everything File › Open reads: PhotoCraft and Photoshop documents, flat images, and Photoshop
@@ -39,6 +41,13 @@ pub fn start() {
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
         }
+        let link = match remote::parse(&query_pairs(), &web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default()) {
+            Ok(link) => link,
+            Err(e) => {
+                remote::status(&format!("Can't open this link: {e}"), true);
+                None
+            }
+        };
         let pen_target = canvas.clone();
         let result = eframe::WebRunner::new()
             .start(
@@ -47,7 +56,12 @@ pub fn start() {
                 Box::new(move |cc| {
                     PhotocraftApp::setup_context(&cc.egui_ctx, ThemeKind::Pro);
                     let inbox: Inbox = Arc::default();
-                    let mut app = PhotocraftApp::new(Session::new(), services(inbox.clone(), cc.egui_ctx.clone()));
+                    let inbox_saved: Inbox = Arc::default();
+                    let save_url: SaveUrl = Arc::new(Mutex::new(link.as_ref().and_then(|l| l.save.clone())));
+                    let mut app = PhotocraftApp::new(Session::new(), services(inbox.clone(), inbox_saved.clone(), link.clone(), save_url, cc.egui_ctx.clone()));
+                    if let Some(link) = link.clone() {
+                        remote::fetch_into(link, inbox_saved, cc.egui_ctx.clone());
+                    }
                     listen_pen(&pen_target, app.stylus.feed.clone());
                     app.set_theme(&cc.egui_ctx, ThemeKind::Pro);
                     if let Some(rs) = cc.wgpu_render_state.clone()
@@ -103,6 +117,23 @@ fn query() -> String {
     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
 }
 
+/// The page's query as decoded `(key, value)` pairs (`+` is a space, as in form encoding).
+fn query_pairs() -> Vec<(String, String)> {
+    let decode = |s: &str| {
+        let s = s.replace('+', " ");
+        js_sys::decode_uri_component(&s).ok().and_then(|v| v.as_string()).unwrap_or(s)
+    };
+    query()
+        .trim_start_matches('?')
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (decode(k), decode(v))
+        })
+        .collect()
+}
+
 /// Wraps the app to read dropped files asynchronously (browsers can't read them synchronously,
 /// so the app's own drop path can't handle them) and feed them through the inbox.
 struct WebShell {
@@ -135,7 +166,7 @@ impl eframe::App for WebShell {
     }
 }
 
-fn services(inbox: Inbox, ctx: egui::Context) -> Services {
+fn services(inbox: Inbox, inbox_saved: Inbox, link: Option<RemoteLink>, save_url: SaveUrl, ctx: egui::Context) -> Services {
     let open_inbox = inbox.clone();
     Services {
         import: Some(Box::new(|name: &str, bytes: &[u8]| photocraft_io::import(name, bytes).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string()))),
@@ -164,12 +195,21 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
             let name = std::path::Path::new(suggested).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| suggested.to_string());
             Some(name)
         })),
-        write: Some(Box::new(|path: &str, bytes: &[u8]| download(path, bytes))),
+        // File › Save of a document opened from a link goes back to the link's save URL;
+        // everything else (Save As, exports) downloads.
+        write: Some(Box::new(move |path: &str, bytes: &[u8]| match &link {
+            Some(link) if remote::is_save_target(link, path) => {
+                remote::upload(link.name.clone(), bytes.to_vec(), save_url.clone());
+                Ok(())
+            }
+            _ => download(path, bytes),
+        })),
         encode_png: Some(Box::new(|w, h, rgba| {
             let img = Image::from_u8(w, h, ChannelLayout::Rgba, rgba.to_vec()).map_err(|e| e.to_string())?;
             photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &EncodeOptions::default()).map_err(|e| e.to_string())
         })),
         inbox: Some(inbox),
+        inbox_saved: Some(inbox_saved),
         // Preferences live in the browser's localStorage.
         load_prefs: Some(Box::new(|| local_storage()?.get_item(PREFS_KEY).ok().flatten())),
         save_prefs: Some(Box::new(|text: &str| local_storage().ok_or("no localStorage")?.set_item(PREFS_KEY, text).map_err(|e| format!("{e:?}")))),

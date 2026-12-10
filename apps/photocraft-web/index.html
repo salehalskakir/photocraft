@@ -16,6 +16,11 @@
        this page, no Rust runs to say so, so the page itself shows what to do after a while. */
     #photocraft_stalled { color: #8c8c8c; visibility: hidden; animation: photocraft-stalled 0s 20s forwards; }
     @keyframes photocraft-stalled { to { visibility: visible; } }
+    /* Opening from / saving to a link (remote.rs): one status line over the canvas. */
+    #photocraft_remote { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 10; max-width: min(560px, calc(100% - 32px));
+      padding: 8px 14px; border-radius: 6px; background: #1e1e1e; color: #e0e0e0; font: 13px system-ui, sans-serif; box-shadow: 0 2px 10px rgba(0,0,0,.5); cursor: default; }
+    #photocraft_remote[data-error="1"] { background: #5a1d1d; color: #fff; cursor: pointer; }
+    #photocraft_remote[hidden] { display: none; }
   </style>
 </head>
 <body>
