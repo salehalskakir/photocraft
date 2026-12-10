@@ -3577,6 +3577,7 @@ dependencies = [
  "photocraft-psd",
  "photocraft-raster",
  "photocraft-raw",
+ "photocraft-svg",
  "photocraft-text",
  "photocraft-vector",
  "rayon",
@@ -3652,6 +3653,7 @@ dependencies = [
  "photocraft-psd",
  "photocraft-raster",
  "photocraft-raw",
+ "photocraft-svg",
  "photocraft-text",
  "photocraft-vector",
  "proptest",
@@ -3720,6 +3722,19 @@ dependencies = [
  "photocraft-raw",
  "png 0.18.1",
  "rayon",
+]
+
+[[package]]
+name = "photocraft-svg"
+version = "0.3.0"
+dependencies = [
+ "photocraft-color",
+ "photocraft-compose",
+ "photocraft-doc",
+ "photocraft-geom",
+ "photocraft-raster",
+ "photocraft-vector",
+ "resvg",
 ]
 
 [[package]]

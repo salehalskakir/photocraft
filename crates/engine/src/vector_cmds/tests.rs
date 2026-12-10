@@ -440,3 +440,36 @@ fn all_vector_commands_are_registered() {
     ids.dedup();
     assert_eq!(ids.len(), n, "duplicate command ids");
 }
+
+#[test]
+fn import_svg_places_shape_layers_in_a_box() {
+    let mut s = session(400, 300, 8);
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50" width="100" height="50">
+        <rect id="bar" x="0" y="0" width="100" height="10" fill="#ff0000"/>
+        <linearGradient id="g"><stop offset="0" stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient>
+        <rect x="0" y="20" width="100" height="10" fill="url(#g)"/>
+        <circle cx="50" cy="42" r="6" fill="none" stroke="#00f" stroke-width="2"/>
+    </svg>"##;
+    let before = doc(&s).layer_count();
+    let r = s.execute("shape.importSvg", json!({"svg": svg, "rect": [50, 100, 300, 100], "align": "right", "name": "Logo"})).unwrap();
+    // Contain: ×2 (200 × 100), right-aligned in the 300 px box.
+    assert_eq!(r["scale"], json!([2.0, 2.0]));
+    assert_eq!(r["offset"], json!([150.0, 100.0]));
+    assert_eq!((r["shapes"].as_u64(), r["pixels"].as_u64()), (Some(2), Some(1)), "{r}");
+    assert!(r["warnings"][0].as_str().unwrap().contains("gradient"), "{r}");
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    let g = doc(&s).layer(id).unwrap();
+    assert_eq!(g.name, "Logo");
+    let kids = g.children().unwrap();
+    assert_eq!(kids.iter().map(|l| l.content.kind_name()).collect::<Vec<_>>(), ["Shape", "Pixel", "Shape"]);
+    let bar = shape(&s, kids[0].id.0);
+    assert_eq!(bar.path.control_bounds(), Some((150.0, 100.0, 350.0, 120.0)));
+    assert!((alpha_sum(&bar) - 4000.0).abs() < 1.0);
+    let b = r["bounds"].as_array().unwrap();
+    assert_eq!(b[0], 150);
+    assert_eq!(s.active().unwrap().active_layer, Some(id));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(doc(&s).layer_count(), before);
+    assert!(s.execute("shape.importSvg", json!({"svg": "nope"})).is_err());
+    assert!(s.execute("shape.importSvg", json!({"svg": svg, "rect": [0, 0, 0, 10]})).is_err());
+}

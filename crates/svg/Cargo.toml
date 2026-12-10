@@ -1,0 +1,24 @@
+[package]
+name = "photocraft-svg"
+description = "SVG → editable layers: vector shape layers for plain fills and strokes, placed pixels for the rest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+photocraft-geom = { workspace = true }
+photocraft-color = { workspace = true }
+photocraft-raster = { workspace = true }
+photocraft-doc = { workspace = true }
+photocraft-vector = { workspace = true }
+# Parsing (usvg, re-exported) and rendering of what is not representable as shape layers.
+# No text or system-font features: `<text>` must be converted to outlines (reported as a warning),
+# so the result never depends on the fonts installed on the machine.
+resvg = { version = "0.45", default-features = false }
+
+[dev-dependencies]
+photocraft-compose = { workspace = true }

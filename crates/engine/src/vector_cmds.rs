@@ -594,6 +594,56 @@ fn shape_create(s: &mut Session, p: &Value) -> Result<Value> {
     shape_info(s, id)
 }
 
+/// `shape.importSvg`: SVG markup → a layer group of shape layers (plain fills and strokes) and
+/// pixel layers (whatever shape layers cannot express), see `photocraft-svg`. The markup is passed
+/// inline, so it works under automation where file paths are restricted.
+fn shape_import_svg(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "shape.importSvg";
+    let text = p.get("svg").and_then(Value::as_str).ok_or_else(|| bad(CMD, "`svg` (SVG markup) is required"))?;
+    let svg = photocraft_svg::Svg::parse(text.as_bytes()).map_err(|e| bad(CMD, e.to_string()))?;
+    let rect = match p.get("rect") {
+        None | Some(Value::Null) => None,
+        Some(_) => {
+            let r = nums::<4>(p, "rect").ok_or_else(|| bad(CMD, "`rect` must be [x, y, w, h]"))?;
+            if !(r[2] > 0.0 && r[3] > 0.0) {
+                return Err(bad(CMD, "`rect` needs a positive width and height"));
+            }
+            Some(r)
+        }
+    };
+    let word = |k: &str| p.get(k).and_then(Value::as_str);
+    let fit = match word("fit") {
+        Some(f) => photocraft_svg::Fit::parse(f).ok_or_else(|| bad(CMD, "`fit` must be contain|cover|stretch|none"))?,
+        None => photocraft_svg::Fit::Contain,
+    };
+    let axis = |k: &str| -> Result<photocraft_svg::Align> {
+        match word(k) {
+            Some(a) => photocraft_svg::Align::parse(a).ok_or_else(|| bad(CMD, format!("unknown `{k}` alignment"))),
+            None => Ok(photocraft_svg::Align::Center),
+        }
+    };
+    let placement = photocraft_svg::Placement { rect, fit, align: (axis("align")?, axis("valign")?) };
+    let name = word("name").map(str::to_string);
+    let (id, imp) = s.edit("Import SVG", |doc, active| {
+        let name = name.unwrap_or_else(|| doc.next_layer_name("SVG"));
+        let imp = svg.to_layer(&name, &placement, doc.pixel_format(), doc.bounds());
+        let id = doc.insert_above(*active, imp.layer.clone());
+        *active = Some(id);
+        Ok((id, imp))
+    })?;
+    let b = imp.bounds;
+    Ok(json!({
+        "layer": id.0,
+        "size": [svg.size().0, svg.size().1],
+        "scale": [imp.scale.0, imp.scale.1],
+        "offset": [imp.offset.0, imp.offset.1],
+        "bounds": if b.is_empty() { Value::Null } else { json!([b.x0, b.y0, b.width(), b.height()]) },
+        "shapes": imp.shapes,
+        "pixels": imp.pixels,
+        "warnings": imp.warnings,
+    }))
+}
+
 fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.edit";
     let id = layer_id(s, p)?;
@@ -1248,6 +1298,14 @@ pub fn specs() -> Vec<CommandSpec> {
             )),
             has_doc,
             shape_create
+        ),
+        spec!(
+            "shape.importSvg",
+            "Import SVG as Shapes",
+            ["Layer", "New"],
+            r##"{"svg":"<svg…>" (markup),"rect":[x,y,w,h]? (none: SVG units 1:1 at 0,0),"fit":"contain|cover|stretch|none"="contain","align":"left|center|right"="center","valign":"top|middle|bottom"="middle","name":str?} → {layer, size, scale, offset, bounds:[x,y,w,h], shapes, pixels, warnings}. Plain fills/strokes become shape layers; gradients, clip-paths, masks, filters and images become pixel layers; <text> is skipped (outline it)"##,
+            has_doc,
+            shape_import_svg
         ),
         spec!(
             "shape.edit",

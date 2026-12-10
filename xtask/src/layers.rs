@@ -54,6 +54,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("compose", Class::Layer(3)),
     ("gpu", Class::Layer(3)),
     ("format", Class::Layer(3)),
+    // SVG import as shape layers (builds on `vector`); its tests use the `compose` oracle.
+    ("svg", Class::Layer(3)),
     ("io", Class::Layer(4)),
     ("tools", Class::Layer(4)),
     ("viewport", Class::Layer(4)),
@@ -74,8 +76,9 @@ pub const TABLE: &[(&str, Class)] = &[
 /// Explicit orderings *within* a layer (earlier may be used by later).
 /// The L0 foundation is a small chain: `raster` builds on `color` and
 /// `geom`, which the §3 diagram draws on one line. The GPU backend (`gpu`)
-/// reuses the CPU reference (`compose`) for LUTs and parity tests.
-pub const INTRA_LAYER_ORDER: &[&[&str]] = &[&["geom", "cms", "color", "raster"], &["compose", "gpu"]];
+/// reuses the CPU reference (`compose`) for LUTs and parity tests, and the SVG importer (`svg`)
+/// checks its layers against resvg through it.
+pub const INTRA_LAYER_ORDER: &[&[&str]] = &[&["geom", "cms", "color", "raster"], &["compose", "gpu"], &["compose", "svg"]];
 
 fn intra_layer_allowed(from: &str, to: &str) -> bool {
     let (from, to) = (short_name(from), short_name(to));
