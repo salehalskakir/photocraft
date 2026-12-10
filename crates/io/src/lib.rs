@@ -141,6 +141,9 @@ fn import_stages(name: &str, bytes: &[u8], ctl: &photocraft_raster::Interrupt) -
     if raw::is_raw(bytes) {
         return raw::import_raw(name, bytes);
     }
+    if photocraft_svg::is_svg(name, bytes) {
+        return import_svg(name, bytes);
+    }
     flat::import_flat(name, bytes)
 }
 
@@ -150,6 +153,20 @@ fn extension(name_or_ext: &str) -> String {
 
 fn has_extension(name: &str, expected: &str) -> bool {
     name.rsplit(['/', '\\']).next().and_then(|name| name.rsplit_once('.')).is_some_and(|(base, ext)| !base.is_empty() && ext.eq_ignore_ascii_case(expected))
+}
+
+/// An SVG as an RGB document of its size (rounded up) holding one layer group: shape layers for
+/// plain fills and strokes, pixel layers for the rest (see `photocraft-svg`).
+fn import_svg(name: &str, bytes: &[u8]) -> Result<ImportResult, IoError> {
+    let svg = photocraft_svg::Svg::parse(bytes).map_err(|e| IoError::Unsupported(e.to_string()))?;
+    let (w, h) = svg.size();
+    let size = photocraft_geom::Size::new(w.ceil().max(1.0) as u32, h.ceil().max(1.0) as u32);
+    let mut document = Document::new(name, size, photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8);
+    let stem = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+    let imp = svg.to_layer(if stem.is_empty() { "SVG" } else { stem }, &photocraft_svg::Placement::default(), document.pixel_format(), document.bounds());
+    document.layers.push(imp.layer);
+    Ok(ImportResult { document, warnings: imp.warnings })
 }
 
 /// Exports `doc` to the format named by `name_or_ext` (a file name, path or

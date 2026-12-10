@@ -9,3 +9,7 @@ target/
 /temp
 /book/output
 /craft-fonts
+
+# Editor agent (tools/editor-agent): approved client inputs and generated designs
+/input/
+/output/

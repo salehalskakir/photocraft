@@ -29,6 +29,7 @@ photocraft-raw = { workspace = true }
 photocraft-text = { workspace = true }
 photocraft-paint = { workspace = true }
 photocraft-vector = { workspace = true }
+photocraft-svg = { workspace = true }
 photocraft-format = { path = "../format" }
 thiserror = { workspace = true }
 serde_json = { workspace = true }

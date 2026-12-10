@@ -1,0 +1,26 @@
+{
+  "name": "photocraft-editor-agent",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Deterministic \"editor\" agent: approved inputs → layered, editable design via photocraft-cli MCP (no LLM).",
+  "type": "module",
+  "scripts": {
+    "commands": "tsx src/list-commands.ts",
+    "sample": "tsx src/make-sample-input.ts",
+    "build-design": "tsx src/editor.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "pngjs": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/pngjs": "^6.0.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

@@ -251,6 +251,7 @@
 	Layer from Background…	从背景创建图层…
 	Background from Layer	从图层创建背景
 	New Shape Layer	新建形状图层
+	Import SVG as Shapes	将 SVG 导入为形状
 	New Type Layer	新建文字图层
 	New Fill Layer	新建填充图层
 	New Adjustment Layer	新建调整图层
