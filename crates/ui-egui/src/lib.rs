@@ -224,6 +224,11 @@ pub struct Services {
     pub open_url: Option<OpenUrlFn>,
     /// Files delivered asynchronously (web file pickers, drag-and-drop): drained every frame.
     pub inbox: Option<Inbox>,
+    /// Files delivered asynchronously together with a location to save back to, keyed by that
+    /// location (the web editor opened from a link: `?open=…&save=…`). They open like File › Open
+    /// (named after the location, which File › Save writes back to through `write`), unlike the
+    /// plain `inbox`, whose names are not save targets.
+    pub inbox_saved: Option<Inbox>,
     /// OS clipboard images: copies go out, screenshots and images from other apps come in.
     pub clipboard_set_image: Option<ClipboardSetFn>,
     pub clipboard_get_image: Option<ClipboardGetFn>,
@@ -781,6 +786,25 @@ impl PhotocraftApp {
         Ok((target, warnings))
     }
 
+    /// Open what the platform delivered since the last frame (see [`Services::inbox`] and
+    /// [`Services::inbox_saved`]).
+    pub(crate) fn drain_inboxes(&mut self) {
+        let arrived: Vec<(String, Vec<u8>)> =
+            self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
+        for (name, bytes) in arrived {
+            if let Err(e) = self.open_bytes(&name, &bytes) {
+                self.open_failed(&name, &e);
+            }
+        }
+        let arrived: Vec<(String, Vec<u8>)> =
+            self.services.inbox_saved.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
+        for (path, bytes) in arrived {
+            if let Err(e) = self.open_file(&path, &bytes) {
+                self.open_failed(&file_open::display_name(&path), &e);
+            }
+        }
+    }
+
     fn drain_control(&mut self, ctx: &egui::Context) {
         let Some(rx) = self.control_rx.take() else { return };
         while let Ok(req) = rx.try_recv() {
@@ -891,13 +915,7 @@ impl eframe::App for PhotocraftApp {
         // shortcuts see Esc).
         jobs_ui::tick(self, ctx);
         shortcuts::handle(self, ctx);
-        let arrived: Vec<(String, Vec<u8>)> =
-            self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
-        for (name, bytes) in arrived {
-            if let Err(e) = self.open_bytes(&name, &bytes) {
-                self.open_failed(&name, &e);
-            }
-        }
+        self.drain_inboxes();
         // Finder double-click / Open With / Dock drops (macOS open-documents events).
         self.drain_os_events(ctx);
         // Files dropped onto the window open as documents (with their path, like File › Open).

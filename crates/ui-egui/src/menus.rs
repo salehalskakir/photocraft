@@ -1215,6 +1215,33 @@ mod open_recent_tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn a_file_delivered_with_a_save_location_saves_back_to_it() {
+        use photocraft_color::{ColorMode, SampleType};
+        use photocraft_geom::Size;
+        use std::sync::{Arc, Mutex};
+        let saved_inbox: crate::Inbox = Arc::default();
+        let written: Arc<Mutex<Vec<String>>> = Arc::default();
+        let w = written.clone();
+        let services = crate::Services {
+            import: Some(Box::new(|_n: &str, _b: &[u8]| Ok((photocraft_doc::Document::new("t", Size::new(4, 4), ColorMode::Rgb, SampleType::U8), Vec::new())))),
+            export: Some(Box::new(|_d: &photocraft_doc::Document, _p: &str, _s: &crate::ExportSettings| Ok((b"pcraft".to_vec(), Vec::new())))),
+            write: Some(Box::new(move |p: &str, _b: &[u8]| {
+                w.lock().unwrap().push(p.to_string());
+                Ok(())
+            })),
+            inbox_saved: Some(saved_inbox.clone()),
+            ..Default::default()
+        };
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+        saved_inbox.lock().unwrap().push(("design-12.pcraft".into(), b"x".to_vec()));
+        app.drain_inboxes();
+        assert_eq!(app.session.documents().len(), 1);
+        // File › Save writes back to the location, with no save dialog.
+        invoke(&mut app, &egui::Context::default(), "file.save", json!({})).unwrap();
+        assert_eq!(*written.lock().unwrap(), ["design-12.pcraft"]);
+    }
+
+    #[test]
     fn opening_a_file_records_it_as_recent() {
         use photocraft_color::{ColorMode, SampleType};
         use photocraft_geom::Size;

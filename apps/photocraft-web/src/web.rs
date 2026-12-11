@@ -9,6 +9,8 @@ use photocraft_ui_egui::theme::ThemeKind;
 use photocraft_ui_egui::{PhotocraftApp, Services};
 use wasm_bindgen::JsCast as _;
 
+use crate::remote::{self, RemoteLink, SaveUrl};
+
 type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// Everything File › Open reads: PhotoCraft and Photoshop documents, flat images, and Photoshop
@@ -39,7 +41,15 @@ pub fn start() {
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
         }
+        let link = match remote::parse(&query_pairs(), &web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default()) {
+            Ok(link) => link,
+            Err(e) => {
+                remote::status(&format!("Can't open this link: {e}"), true);
+                None
+            }
+        };
         let pen_target = canvas.clone();
+        let shell_canvas = canvas.clone();
         let result = eframe::WebRunner::new()
             .start(
                 canvas,
@@ -47,8 +57,14 @@ pub fn start() {
                 Box::new(move |cc| {
                     PhotocraftApp::setup_context(&cc.egui_ctx, ThemeKind::Pro);
                     let inbox: Inbox = Arc::default();
-                    let mut app = PhotocraftApp::new(Session::new(), services(inbox.clone(), cc.egui_ctx.clone()));
+                    let inbox_saved: Inbox = Arc::default();
+                    let save_url: SaveUrl = Arc::new(Mutex::new(link.as_ref().and_then(|l| l.save.clone())));
+                    let mut app = PhotocraftApp::new(Session::new(), services(inbox.clone(), inbox_saved.clone(), link.clone(), save_url, cc.egui_ctx.clone()));
+                    if let Some(link) = link.clone() {
+                        remote::fetch_into(link, inbox_saved, cc.egui_ctx.clone());
+                    }
                     listen_pen(&pen_target, app.stylus.feed.clone());
+                    watch_canvas_size(shell_canvas.clone(), cc.egui_ctx.clone());
                     app.set_theme(&cc.egui_ctx, ThemeKind::Pro);
                     if let Some(rs) = cc.wgpu_render_state.clone()
                         && !force_cpu
@@ -56,7 +72,7 @@ pub fn start() {
                         log::info!("photocraft-web: wgpu backend {:?}", rs.adapter.get_info().backend);
                         app.set_wgpu(rs);
                     }
-                    Ok(Box::new(WebShell { app, inbox }))
+                    Ok(Box::new(WebShell { app, inbox, canvas: shell_canvas }))
                 }),
             )
             .await;
@@ -103,15 +119,75 @@ fn query() -> String {
     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
 }
 
+/// The page's query as decoded `(key, value)` pairs (`+` is a space, as in form encoding).
+fn query_pairs() -> Vec<(String, String)> {
+    let decode = |s: &str| {
+        let s = s.replace('+', " ");
+        js_sys::decode_uri_component(&s).ok().and_then(|v| v.as_string()).unwrap_or(s)
+    };
+    query()
+        .trim_start_matches('?')
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (decode(k), decode(v))
+        })
+        .collect()
+}
+
 /// Wraps the app to read dropped files asynchronously (browsers can't read them synchronously,
 /// so the app's own drop path can't handle them) and feed them through the inbox.
 struct WebShell {
     app: PhotocraftApp,
     inbox: Inbox,
+    canvas: web_sys::HtmlCanvasElement,
+}
+
+/// Keeps the canvas's backing size at its CSS size × `devicePixelRatio`.
+///
+/// eframe reads the backing size from the ResizeObserver (`devicePixelContentBoxSize`) but turns
+/// it into points with `devicePixelRatio`, and on a DPR change (browser zoom, moving the window
+/// to another screen) it also rescales the canvas itself. When the two disagree the UI is laid out
+/// at the wrong scale while the pointer stays in CSS pixels, so clicks land away from where they
+/// were aimed — more the farther from the top-left corner. Returns true when it corrected the size.
+fn sync_canvas_size(canvas: &web_sys::HtmlCanvasElement) -> bool {
+    let dpr = web_sys::window().map_or(1.0, |w| w.device_pixel_ratio());
+    let want = |css: i32| ((css.max(0) as f64) * dpr).round() as u32;
+    let (w, h) = (want(canvas.client_width()), want(canvas.client_height()));
+    if w == 0 || h == 0 {
+        return false;
+    }
+    // A pixel of rounding is normal (fractional CSS sizes); anything more is a scale mismatch.
+    let off = |a: u32, b: u32| a.abs_diff(b) > 1;
+    if off(canvas.width(), w) || off(canvas.height(), h) {
+        canvas.set_width(w);
+        canvas.set_height(h);
+        return true;
+    }
+    false
+}
+
+/// Runs [`sync_canvas_size`] every 250 ms as well, so a zoom or screen change is corrected (and
+/// repainted) before the next click rather than on the frame that click causes.
+fn watch_canvas_size(canvas: web_sys::HtmlCanvasElement, ctx: egui::Context) {
+    let tick = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(move || {
+        if sync_canvas_size(&canvas) {
+            ctx.request_repaint();
+        }
+    });
+    if let Some(w) = web_sys::window() {
+        let _ = w.set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), 250);
+    }
+    // Lives as long as the page.
+    tick.forget();
 }
 
 impl eframe::App for WebShell {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if sync_canvas_size(&self.canvas) {
+            ctx.request_repaint();
+        }
         let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
         for f in dropped {
             let inbox = self.inbox.clone();
@@ -135,7 +211,7 @@ impl eframe::App for WebShell {
     }
 }
 
-fn services(inbox: Inbox, ctx: egui::Context) -> Services {
+fn services(inbox: Inbox, inbox_saved: Inbox, link: Option<RemoteLink>, save_url: SaveUrl, ctx: egui::Context) -> Services {
     let open_inbox = inbox.clone();
     Services {
         import: Some(Box::new(|name: &str, bytes: &[u8]| photocraft_io::import(name, bytes).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string()))),
@@ -164,12 +240,21 @@ fn services(inbox: Inbox, ctx: egui::Context) -> Services {
             let name = std::path::Path::new(suggested).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| suggested.to_string());
             Some(name)
         })),
-        write: Some(Box::new(|path: &str, bytes: &[u8]| download(path, bytes))),
+        // File › Save of a document opened from a link goes back to the link's save URL;
+        // everything else (Save As, exports) downloads.
+        write: Some(Box::new(move |path: &str, bytes: &[u8]| match &link {
+            Some(link) if remote::is_save_target(link, path) => {
+                remote::upload(link.name.clone(), bytes.to_vec(), save_url.clone());
+                Ok(())
+            }
+            _ => download(path, bytes),
+        })),
         encode_png: Some(Box::new(|w, h, rgba| {
             let img = Image::from_u8(w, h, ChannelLayout::Rgba, rgba.to_vec()).map_err(|e| e.to_string())?;
             photocraft_codecs::encode(&img, photocraft_codecs::Format::Png, &EncodeOptions::default()).map_err(|e| e.to_string())
         })),
         inbox: Some(inbox),
+        inbox_saved: Some(inbox_saved),
         // Preferences live in the browser's localStorage.
         load_prefs: Some(Box::new(|| local_storage()?.get_item(PREFS_KEY).ok().flatten())),
         save_prefs: Some(Box::new(|text: &str| local_storage().ok_or("no localStorage")?.set_item(PREFS_KEY, text).map_err(|e| format!("{e:?}")))),
